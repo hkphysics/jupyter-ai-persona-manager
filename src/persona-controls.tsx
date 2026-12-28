@@ -26,7 +26,10 @@ import {
   buildMessageMetadata,
   emptyPersonaSettings
 } from './metadata';
-import { PERSONA_SELECTED_EVENT_SCHEMA_ID } from './persona-events';
+import {
+  PERSONA_SELECTED_EVENT_SCHEMA_ID,
+  requestChatInit
+} from './persona-events';
 import { InputToolbarState } from './input-toolbar-state';
 
 /**
@@ -1052,6 +1055,21 @@ export function PersonaPicker(
       })
       .catch(e => console.warn('Error emitting persona_selected event: ', e));
   }, [events, chatId, selectedId]);
+
+  // When the chat appears, ask the server for its initialization state. The
+  // server's one-time emits are fire-and-forget and can be missed by a client
+  // that is not subscribed yet (e.g. after a room recreation), which would
+  // otherwise leave the picker stuck on its loading skeleton forever. The
+  // effect re-runs whenever the chat id changes, so a lost request self-heals
+  // on the next mount.
+  useEffect(() => {
+    if (!events || !chatId) {
+      return;
+    }
+    void requestChatInit(events, chatId).catch(e =>
+      console.warn('Error emitting chat init request: ', e)
+    );
+  }, [events, chatId]);
 
   // No personas yet. While the manager's slot or its first list read is still
   // pending, show a loading placeholder (on slow networks this takes seconds);

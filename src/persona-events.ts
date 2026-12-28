@@ -29,6 +29,30 @@ export const PERSONA_STATE_EVENT_SCHEMA_ID =
   'https://schema.jupyter.org/jupyter_ai_persona_manager/persona_state/v1';
 export const PERSONA_SELECTED_EVENT_SCHEMA_ID =
   'https://schema.jupyter.org/jupyter_ai_persona_manager/persona_selected/v1';
+export const CHAT_INIT_REQUEST_EVENT_SCHEMA_ID =
+  'https://schema.jupyter.org/jupyter_ai_persona_manager/chat_init/v1/request';
+export const CHAT_INIT_STATE_EVENT_SCHEMA_ID =
+  'https://schema.jupyter.org/jupyter_ai_persona_manager/chat_init/v1/state';
+
+/**
+ * Ask the server for a chat's initialization state (persona list, persona
+ * session state, and any other registered sections). Jupyter Events are
+ * fire-and-forget, so the server's one-time emits can be missed by a client
+ * that is not subscribed yet; calling this when a chat appears makes
+ * initialization independent of emit timing. The server answers with a
+ * `chat_init_state` event; unknown sections are ignored by this client.
+ */
+export async function requestChatInit(
+  events: Event.IManager,
+  chatId: string,
+  sections?: string[]
+): Promise<void> {
+  await events.emit({
+    schema_id: CHAT_INIT_REQUEST_EVENT_SCHEMA_ID,
+    version: '1',
+    data: sections ? { chat_id: chatId, sections } : { chat_id: chatId }
+  });
+}
 
 /** The wire shape of a `persona_state` event. */
 export type PersonaStatePayload = {
@@ -215,6 +239,8 @@ export class PersonaSessionRegistry {
         void this._onPersonasEvent(emission);
       } else if (emission.schema_id === PERSONA_STATE_EVENT_SCHEMA_ID) {
         void this._onPersonaStateEvent(emission);
+      } else if (emission.schema_id === CHAT_INIT_STATE_EVENT_SCHEMA_ID) {
+        void this._onChatInitStateEvent(emission);
       }
     });
   }
@@ -292,6 +318,48 @@ export class PersonaSessionRegistry {
       return;
     }
     this.get(data.chat_id).updatePersonaState(data.persona_id, data);
+  };
+
+  /**
+   * Apply a chat initialization snapshot. Sections are routed by name to the
+   * same state-update path the live events use; sections this client does not
+   * know are ignored, so the server can add sections without a frontend
+   * update.
+   */
+  private _onChatInitStateEvent = async (
+    event: Event.Emission
+  ): Promise<void> => {
+    const data = event as {
+      chat_id?: string;
+      state?: Record<string, unknown>;
+    };
+    if (!data.chat_id || !data.state) {
+      return;
+    }
+    const manager = this.get(data.chat_id);
+    for (const [section, payload] of Object.entries(data.state)) {
+      if (!payload || typeof payload !== 'object') {
+        continue;
+      }
+      if (section === 'personas') {
+        const personas = (payload as { personas?: unknown }).personas;
+        manager.updateBackendPersonas(
+          Array.isArray(personas) ? (personas as PersonaOption[]) : []
+        );
+      } else if (section === 'persona_state') {
+        for (const [personaId, personaState] of Object.entries(
+          payload as Record<string, unknown>
+        )) {
+          if (personaState && typeof personaState === 'object') {
+            manager.updatePersonaState(
+              personaId,
+              personaState as PersonaStatePayload
+            );
+          }
+        }
+      }
+      // Unknown sections: ignored on purpose (forward compatibility).
+    }
   };
 
   private _byChatId = new Map<string, PersonaManager>();

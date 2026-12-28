@@ -45,6 +45,12 @@ PERSONA_STATE_EVENT_SCHEMA_ID = (
 PERSONA_SELECTED_EVENT_SCHEMA_ID = (
     "https://schema.jupyter.org/jupyter_ai_persona_manager/persona_selected/v1"
 )
+CHAT_INIT_REQUEST_EVENT_SCHEMA_ID = (
+    "https://schema.jupyter.org/jupyter_ai_persona_manager/chat_init/v1/request"
+)
+CHAT_INIT_STATE_EVENT_SCHEMA_ID = (
+    "https://schema.jupyter.org/jupyter_ai_persona_manager/chat_init/v1/state"
+)
 
 PERSONAS_EVENT_SCHEMA = {
     "$id": PERSONAS_EVENT_SCHEMA_ID,
@@ -112,6 +118,57 @@ PERSONA_SELECTED_EVENT_SCHEMA = {
     "additionalProperties": False,
 }
 
+CHAT_INIT_REQUEST_EVENT_SCHEMA = {
+    "$id": CHAT_INIT_REQUEST_EVENT_SCHEMA_ID,
+    "version": "1",
+    "title": "Chat init request",
+    "personal-data": True,
+    "description": (
+        "Emitted by a client when a chat appears, asking the server for the "
+        "chat's initialization state. Jupyter Events are fire-and-forget, so "
+        "a client that joins after a one-time emit (or before it has "
+        "subscribed) would otherwise wait forever; this pull path lets the "
+        "client request the snapshot instead."
+    ),
+    "type": "object",
+    "required": ["chat_id"],
+    "properties": {
+        "chat_id": {"type": "string", "description": "The chat's stable id."},
+        "sections": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Optional list of section names to include. When omitted, "
+                "every registered section is returned."
+            ),
+        },
+    },
+    "additionalProperties": False,
+}
+
+CHAT_INIT_STATE_EVENT_SCHEMA = {
+    "$id": CHAT_INIT_STATE_EVENT_SCHEMA_ID,
+    "version": "1",
+    "title": "Chat init state",
+    "personal-data": True,
+    "description": (
+        "The server's response to a chat init request: a snapshot of the "
+        "chat's initialization data, keyed by section name. Clients ignore "
+        "sections they do not recognize, so new sections are backward "
+        "compatible."
+    ),
+    "type": "object",
+    "required": ["chat_id", "state"],
+    "properties": {
+        "chat_id": {"type": "string", "description": "The chat's stable id."},
+        "state": {
+            "type": "object",
+            "description": "Section name -> section payload.",
+        },
+    },
+    "additionalProperties": False,
+}
+
 
 def register_persona_event_schemas(event_logger: "EventLogger") -> None:
     """Register the persona event schemas on ``event_logger`` (idempotent)."""
@@ -119,6 +176,8 @@ def register_persona_event_schemas(event_logger: "EventLogger") -> None:
         PERSONAS_EVENT_SCHEMA,
         PERSONA_STATE_EVENT_SCHEMA,
         PERSONA_SELECTED_EVENT_SCHEMA,
+        CHAT_INIT_REQUEST_EVENT_SCHEMA,
+        CHAT_INIT_STATE_EVENT_SCHEMA,
     ):
         try:
             event_logger.register_event_schema(schema)

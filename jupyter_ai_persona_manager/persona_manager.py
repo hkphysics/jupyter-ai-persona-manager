@@ -24,6 +24,8 @@ from .directories import find_dot_dir, find_workspace_dir
 from .handlers import build_avatar_cache
 from .mcp_server_models import McpServerHttp, McpServerStdio, McpSettings
 from .persona_events import (
+    CHAT_INIT_REQUEST_EVENT_SCHEMA_ID,
+    CHAT_INIT_STATE_EVENT_SCHEMA_ID,
     PERSONA_SELECTED_EVENT_SCHEMA_ID,
     PersonaManagerSessionState,
 )
@@ -36,6 +38,7 @@ except Exception:  # pragma: no cover - very old jupyterlab_chat
 
 if TYPE_CHECKING:
     from asyncio import AbstractEventLoop
+    from collections.abc import Callable
     from typing import Any, ClassVar, Optional
 
     from jupyter_events import EventLogger
@@ -57,6 +60,33 @@ class PersonaRequirementsUnmet(RuntimeError):
     being reported in the chat.
     """
     pass
+
+
+# Registry of chat initialization-state sections: section name -> provider
+# that receives the chat's PersonaManager and returns a JSON-serializable
+# payload. The server answers a `chat_init_request` with every registered
+# section (filtered by the request's `sections` when given). Extensions add
+# initialization data by registering another provider here; clients ignore
+# sections they do not recognize, so additions stay backward compatible.
+CHAT_INIT_SECTION_PROVIDERS: dict[str, Callable[[PersonaManager], dict]] = {}
+
+
+def _personas_init_section(manager: PersonaManager) -> dict:
+    """The chat's persona list, in the same shape as a `personas` event."""
+    return {"personas": [p.model_dump() for p in manager.state.personas]}
+
+
+def _persona_state_init_section(manager: PersonaManager) -> dict:
+    """Full session state of every persona, keyed by persona id. Each value
+    carries the same fields as a `persona_state` event payload."""
+    return {
+        persona_id: persona.state.to_data()
+        for persona_id, persona in manager._personas.items()
+    }
+
+
+CHAT_INIT_SECTION_PROVIDERS["personas"] = _personas_init_section
+CHAT_INIT_SECTION_PROVIDERS["persona_state"] = _persona_state_init_section
 
 
 class PersonaManager(LoggingConfigurable):
@@ -192,6 +222,14 @@ class PersonaManager(LoggingConfigurable):
             self.event_logger.add_listener(
                 schema_id=PERSONA_SELECTED_EVENT_SCHEMA_ID,
                 listener=self._on_persona_selected,
+            )
+            # Pull path for late-joining clients: when a client emits
+            # `chat_init_request` for this chat, respond with the full
+            # initialization snapshot (all registered sections, or the
+            # requested ones).
+            self.event_logger.add_listener(
+                schema_id=CHAT_INIT_REQUEST_EVENT_SCHEMA_ID,
+                listener=self._on_chat_init_request,
             )
         self._publish_persona_list()
 
@@ -441,6 +479,49 @@ class PersonaManager(LoggingConfigurable):
         persona_id = data.get("persona_id")
         if persona_id:
             self.prepare_persona(persona_id)
+
+    async def _on_chat_init_request(self, logger, schema_id, data) -> None:
+        """Answer a client's request for this chat's initialization state.
+
+        Jupyter Events are fire-and-forget: the one-time emits at manager
+        init can be missed by a client that is not subscribed yet (e.g. it
+        joins after the room is recreated, or its event stream connects
+        later). This pull path lets the client request the snapshot when the
+        chat appears, so initialization data never depends on emit timing.
+
+        The response carries every section registered in
+        ``CHAT_INIT_SECTION_PROVIDERS`` (or only the sections named in the
+        request's ``sections`` list), keyed by section name. Clients ignore
+        sections they do not recognize, so extensions can add sections
+        without breaking older frontends.
+        """
+        if data.get("chat_id") != self.chat.get_id():
+            return
+        want = data.get("sections")
+        state: dict = {}
+        for name, provider in CHAT_INIT_SECTION_PROVIDERS.items():
+            if want and name not in want:
+                continue
+            try:
+                state[name] = provider(self)
+            except Exception:
+                self.log.exception(
+                    "Failed to build chat init section '%s'; omitting it.", name
+                )
+        if self.event_logger is None or not state:
+            return
+        self.log.info(
+            "Chat init request for chat %s; responding with sections: %s",
+            self.chat.get_id(),
+            sorted(state),
+        )
+        try:
+            self.event_logger.emit(
+                schema_id=CHAT_INIT_STATE_EVENT_SCHEMA_ID,
+                data={"chat_id": self.chat.get_id(), "state": state},
+            )
+        except Exception:  # pragma: no cover - defensive
+            self.log.exception("Failed to emit chat init state")
 
     @property
     def default_persona(self) -> BasePersona | None:
